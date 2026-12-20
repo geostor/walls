@@ -25,11 +25,29 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>NSLocationWhenInUseUsageDescription</key><string>Walls finds wallpaper photos taken near you.</string>
 </dict></plist>
 EOF
-codesign --force --sign - "$APP" >/dev/null 2>&1
+# Sign with a Developer ID if one is in the keychain (override with SIGN_ID), else ad-hoc.
+SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)}"
+if [ -n "$SIGN_ID" ]; then
+  codesign --force --options runtime --timestamp --entitlements entitlements.plist --sign "$SIGN_ID" "$APP"
+  echo "signed with $SIGN_ID"
+else
+  codesign --force --sign - "$APP" >/dev/null 2>&1
+  echo "signed ad-hoc (no Developer ID found)"
+fi
 mkdir -p ~/Applications && rm -rf ~/Applications/Walls.app && cp -R "$APP" ~/Applications/
 echo "installed ~/Applications/Walls.app"
 if [ "$1" = "--zip" ]; then
   mkdir -p dist && rm -f dist/Walls.zip
   ditto -c -k --keepParent "$APP" dist/Walls.zip
+  # Notarize with a stored notarytool profile (default "walls-notary"), then staple and re-zip.
+  PROFILE="${NOTARY_PROFILE:-walls-notary}"
+  if [ -n "$SIGN_ID" ] && xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
+    xcrun notarytool submit dist/Walls.zip --keychain-profile "$PROFILE" --wait
+    xcrun stapler staple "$APP"
+    rm -f dist/Walls.zip && ditto -c -k --keepParent "$APP" dist/Walls.zip
+    echo "notarized and stapled"
+  else
+    echo "not notarized (no notarytool profile \"$PROFILE\")"
+  fi
   echo "wrote dist/Walls.zip"
 fi
